@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Display - Voice Presenter</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #0f0f23 0%, #1a1a3e 100%);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            color: white;
+            padding: 40px;
+        }
+
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+        }
+        .title {
+            font-size: 1.5rem;
+            opacity: 0.7;
+        }
+        .status {
+            font-size: 1rem;
+            padding: 8px 16px;
+            border-radius: 20px;
+            background: rgba(255,255,255,0.1);
+        }
+        .status.connected { background: rgba(74, 222, 128, 0.2); color: #4ade80; }
+        .status.processing { background: rgba(251, 191, 36, 0.2); color: #fbbf24; }
+
+        .content {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            gap: 40px;
+        }
+
+        .translation-block {
+            background: rgba(255,255,255,0.05);
+            border-radius: 20px;
+            padding: 30px 40px;
+            border-left: 5px solid;
+            transition: all 0.3s ease;
+        }
+
+        .translation-block.uzbek {
+            border-color: #4ade80;
+        }
+        .translation-block.english {
+            border-color: #60a5fa;
+        }
+        .translation-block.russian {
+            border-color: #a78bfa;
+            opacity: 0.6;
+            font-size: 0.9em;
+        }
+
+        .lang-label {
+            font-size: 0.9rem;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            opacity: 0.6;
+            margin-bottom: 10px;
+        }
+
+        .text {
+            font-size: 2.5rem;
+            line-height: 1.4;
+            font-weight: 500;
+        }
+
+        .translation-block.russian .text {
+            font-size: 1.5rem;
+        }
+
+        .empty-state {
+            text-align: center;
+            opacity: 0.5;
+        }
+        .empty-state h2 {
+            font-size: 2rem;
+            margin-bottom: 1rem;
+        }
+
+        .processing-indicator {
+            display: none;
+            position: fixed;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(251, 191, 36, 0.2);
+            color: #fbbf24;
+            padding: 10px 20px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+        }
+        .processing-indicator.show {
+            display: block;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .animate {
+            animation: fadeIn 0.3s ease;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <div class="title">Voice Presenter</div>
+        <div class="status" id="status">Connecting...</div>
+    </div>
+
+    <div class="processing-indicator" id="processing">Processing...</div>
+
+    <div class="content" id="content">
+        <div class="empty-state">
+            <h2>Waiting for speaker...</h2>
+            <p>Open /speaker on your phone and start talking</p>
+        </div>
+    </div>
+
+    <script>
+        const statusEl = document.getElementById('status');
+        const contentEl = document.getElementById('content');
+        const processingEl = document.getElementById('processing');
+
+        let ws;
+        let audioQueue = [];
+        let isPlaying = false;
+
+        function connect() {
+            const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            ws = new WebSocket(`${protocol}//${location.host}/ws/display`);
+
+            ws.onopen = () => {
+                statusEl.textContent = 'Connected';
+                statusEl.className = 'status connected';
+            };
+
+            ws.onclose = () => {
+                statusEl.textContent = 'Disconnected';
+                statusEl.className = 'status';
+                setTimeout(connect, 2000);
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                handleMessage(data);
+            };
+        }
+
+        function handleMessage(data) {
+            if (data.type === 'processing') {
+                if (data.status === 'done') {
+                    processingEl.classList.remove('show');
+                } else {
+                    const statusMap = {
+                        'transcribing': 'Transcribing...',
+                        'translating': 'Translating...',
+                        'synthesizing': 'Generating voice...'
+                    };
+                    processingEl.textContent = statusMap[data.status] || 'Processing...';
+                    processingEl.classList.add('show');
+                }
+            }
+
+            if (data.type === 'text') {
+                updateTranslations(data);
+            }
+
+            if (data.type === 'audio') {
+                playAudio(data.audio);
+            }
+        }
+
+        function updateTranslations(data) {
+            contentEl.innerHTML = `
+                <div class="translation-block uzbek animate">
+                    <div class="lang-label">O'zbekcha</div>
+                    <div class="text">${data.uzbek || '...'}</div>
+                </div>
+                <div class="translation-block english animate">
+                    <div class="lang-label">English</div>
+                    <div class="text">${data.english || '...'}</div>
+                </div>
+                <div class="translation-block russian animate">
+                    <div class="lang-label">Original (Русский)</div>
+                    <div class="text">${data.russian || ''}</div>
+                </div>
+            `;
+        }
+
+        function playAudio(base64Audio) {
+            const audioData = atob(base64Audio);
+            const arrayBuffer = new ArrayBuffer(audioData.length);
+            const view = new Uint8Array(arrayBuffer);
+            for (let i = 0; i < audioData.length; i++) {
+                view[i] = audioData.charCodeAt(i);
+            }
+
+            const blob = new Blob([arrayBuffer], { type: 'audio/mpeg' });
+            const url = URL.createObjectURL(blob);
+            const audio = new Audio(url);
+
+            audio.onended = () => {
+                URL.revokeObjectURL(url);
+            };
+
+            audio.play().catch(err => {
+                console.error('Audio playback failed:', err);
+            });
+        }
+
+        connect();
+
+        // Keep connection alive
+        setInterval(() => {
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                ws.send('ping');
+            }
+        }, 30000);
+    </script>
+</body>
+</html>
